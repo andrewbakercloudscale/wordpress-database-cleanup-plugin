@@ -3,7 +3,7 @@
  * Plugin Name: CloudScale Cleanup
  * Plugin URI:  https://cloudscale.consulting
  * Description: Database and media library cleanup with dry-run preview, image optimisation, WebP and PNG to JPEG conversion, and chunked processing safe on any server. Free, open source, no subscriptions.
- * Version:     2.5.139
+ * Version:     2.5.140
  * Author:      CloudScale
  * Author URI:  https://cloudscale.consulting
  * License:     GPL-2.0-or-later
@@ -87,7 +87,7 @@ add_action( 'admin_init', function () {
     remove_action( 'admin_print_styles', 'print_emoji_styles' );
 }, 1 );
 
-define( 'CLOUDSCALE_CLEANUP_VERSION', '2.5.139' );
+define( 'CLOUDSCALE_CLEANUP_VERSION', '2.5.140' );
 define( 'CLOUDSCALE_CLEANUP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'CLOUDSCALE_CLEANUP_URL', plugin_dir_url( __FILE__ ) );
 define( 'CLOUDSCALE_CLEANUP_SLUG', 'cloudscale-cleanup' );
@@ -572,8 +572,15 @@ class CSCC_Front_Widget extends WP_Widget {
         $health_label = 'Collecting';
         $weekly = get_option( CSCC_HEALTH_WEEKLY_KEY, array() );
         if ( count( $weekly ) >= 2 && function_exists( 'cscc_health_calculate' ) ) {
-            $h = cscc_health_calculate();
-            $health_rag = $h['disk_rag'];
+            // cscc_health_calculate() walks all of wp-content. Any visitor renders this
+            // widget, so without a cache each page view (or a cache-busting query string)
+            // was a full disk walk. Since 2.5.140: at most once an hour.
+            $health_rag = get_transient( 'cscc_widget_disk_rag' );
+            if ( ! is_string( $health_rag ) || '' === $health_rag ) {
+                $h          = cscc_health_calculate();
+                $health_rag = (string) $h['disk_rag'];
+                set_transient( 'cscc_widget_disk_rag', $health_rag, HOUR_IN_SECONDS );
+            }
             if ( $health_rag === 'green' ) { $health_label = 'Healthy'; }
             elseif ( $health_rag === 'amber' ) { $health_label = 'Warning'; }
             elseif ( $health_rag === 'red' ) { $health_label = 'Critical'; }
@@ -2231,8 +2238,61 @@ function cscc_media_recycle_stored_rel( array $entry, string $original_rel ): st
     return $original_rel;
 }
 
+/**
+ * A recycle bin's folder, under a name only this site knows.
+ *
+ * The three bins used to sit at fixed names in uploads (.csc-media-recycle,
+ * .csc-recycle, .csc-storage-recycle), each with a manifest.json listing what was
+ * moved and where from. Their only guard was an Apache .htaccess, which nginx ignores,
+ * so on nginx anyone could read the manifest and then fetch the files: for the orphan
+ * bin that can include private downloads and form uploads that lost their own folder's
+ * protection when moved. Since 2.5.140 each bin is the old name plus a random token
+ * kept in an option, an old bin is renamed into place on first use, and every bin gets
+ * index.php and deny rules for both Apache syntaxes.
+ *
+ * @since 2.5.140
+ * @param string $legacy The bin's old folder name, e.g. '.csc-recycle'.
+ * @return string Absolute path, no trailing slash.
+ */
+function cscc_private_dir( string $legacy ): string {
+    $base  = rtrim( wp_upload_dir()['basedir'], '/\\' );
+    $token = get_option( 'cscc_recycle_token', '' );
+    if ( ! is_string( $token ) || 1 !== preg_match( '/^[a-z0-9]{24}$/', $token ) ) {
+        $token = strtolower( wp_generate_password( 24, false, false ) );
+        update_option( 'cscc_recycle_token', $token, false );
+    }
+    $dir = $base . '/' . $legacy . '-' . $token;
+    $old = $base . '/' . $legacy;
+    if ( is_dir( $old ) && ! file_exists( $dir ) ) {
+        @rename( $old, $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.rename_rename -- one-time move of the plugin's own bin to its private name; a failure leaves the old bin readable and is retried next time
+    }
+    if ( is_dir( $dir ) ) {
+        cscc_private_dir_guard( $dir );
+    }
+    return $dir;
+}
+
+/**
+ * index.php and deny rules in a bin folder. Writes only what is missing or outdated.
+ *
+ * @since 2.5.140
+ * @param string $dir Absolute path.
+ * @return void
+ */
+function cscc_private_dir_guard( string $dir ): void {
+    if ( ! file_exists( $dir . '/index.php' ) ) {
+        @file_put_contents( $dir . '/index.php', "<?php // Silence is golden.\n" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- guard file inside the plugin's own bin folder
+    }
+    $ht = $dir . '/.htaccess';
+    $rules = "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nOrder deny,allow\nDeny from all\n</IfModule>\n";
+    $now = file_exists( $ht ) ? (string) file_get_contents( $ht ) : ''; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- reads the plugin's own guard file
+    if ( false === strpos( $now, 'Require all denied' ) ) {
+        @file_put_contents( $ht, $rules ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- guard file inside the plugin's own bin folder
+    }
+}
+
 function cscc_media_recycle_dir(): string {
-    return trailingslashit( wp_upload_dir()['basedir'] ) . '.csc-media-recycle/';
+    return cscc_private_dir( '.csc-media-recycle' ) . '/';
 }
 
 function cscc_media_recycle_manifest(): string {
@@ -2908,7 +2968,7 @@ function cscc_ajax_media_purge() {
 // ── Orphan helpers ────────────────────────────────────────────────────────────
 
 function cscc_recycle_dir(): string {
-    return trailingslashit( wp_upload_dir()['basedir'] ) . '.csc-recycle/';
+    return cscc_private_dir( '.csc-recycle' ) . '/';
 }
 
 function cscc_recycle_manifest(): string {
@@ -3007,11 +3067,14 @@ function cscc_scan_orphan_files_with_exts( array $exts ): array {
     // 4. Scan filesystem for orphans
     $orphans = array();
     try {
+        $base_real = (string) realpath( $base );
         $iter = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $base, RecursiveDirectoryIterator::SKIP_DOTS ) );
         foreach ( $iter as $file ) {
             if ( ! $file->isFile() ) { continue; }
             $path = $file->getRealPath();
             if ( strpos( $path, $recycle ) === 0 ) { continue; }
+            // Nothing in any of the plugin's own bins is an orphan.
+            if ( '' !== $base_real && 0 === strpos( $path, $base_real . '/.csc-' ) ) { continue; }
             $ext = strtolower( pathinfo( $path, PATHINFO_EXTENSION ) );
             if ( ! empty( $exts ) && ! in_array( $ext, $exts, true ) ) { continue; }
             if ( ! isset( $db_files[ $path ] ) ) {
@@ -3169,7 +3232,7 @@ function cscc_ajax_recycle_orphan_files() {
     file_put_contents( $manifest_path, wp_json_encode( $manifest, JSON_PRETTY_PRINT ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- writes plugin-owned local manifest/meta files
 
     $lines[] = array( 'type' => 'success', 'text' => '  ✅ Moved ' . $moved . ' file(s) to recycle bin.' . ( $errors ? ' ' . $errors . ' error(s).' : '' ) );
-    $lines[] = array( 'type' => 'info',    'text' => '  Files are in: wp-content/uploads/.csc-recycle/' );
+    $lines[] = array( 'type' => 'info',    'text' => '  Files are in a private folder inside wp-content/uploads (named .csc-recycle- plus a random code).' );
     $lines[] = array( 'type' => 'info',    'text' => '  Use Restore to put them back, or Permanently Delete to wipe them.' );
 
     wp_send_json_success( array( 'lines' => $lines, 'moved' => $moved, 'recycle' => count( $manifest ) ) );
@@ -5719,7 +5782,7 @@ define( 'CSCC_STORAGE_RECYCLE', '.csc-storage-recycle' );
 
 /** Absolute path to the storage recycle bin directory. */
 function cscc_storage_recycle_dir(): string {
-	return rtrim( wp_upload_dir()['basedir'], '/\\' ) . '/' . CSCC_STORAGE_RECYCLE;
+	return cscc_private_dir( CSCC_STORAGE_RECYCLE );
 }
 
 /** Read the recycle manifest (array keyed by item ID). */
@@ -5880,7 +5943,7 @@ function cscc_ajax_space_scan(): void {
 			if ( $item->isDot() ) continue;
 			$name = $item->getFilename();
 			$full = $item->getPathname();
-			if ( $name === CSCC_STORAGE_RECYCLE ) continue; // hide recycle bin from listing
+			if ( str_starts_with( $name, '.csc-' ) ) continue; // hide the recycle bins from listing
 			if ( $item->isDir() ) {
 				[ $size, $count ] = cscc_dir_size_and_count( $full );
 				$dirs[] = [
@@ -6551,7 +6614,7 @@ function cscc_render_page() {
             [
             [ 'rec' => 'ℹ️ Info', 'name' => 'What an unregistered file is', 'desc' => 'A file that exists physically on disk inside wp-content/uploads but has no corresponding WordPress media library record in the database. Unlike unused media (which has a database record but no references), these files have no database record at all.' ],
             [ 'rec' => 'ℹ️ Info', 'name' => 'How they accumulate', 'desc' => 'Files uploaded via FTP without being registered in WordPress, partially completed uploads, images imported without the media importer, or files left behind by deleted plugins.' ],
-            [ 'rec' => 'ℹ️ Info', 'name' => 'The recycle workflow', 'desc' => 'Scan finds unregistered files. Move to Recycle places them in wp-content/uploads/.csc-recycle/ with a manifest recording their original paths. Restore moves them back exactly. Permanently Delete wipes the recycle bin.' ],
+            [ 'rec' => 'ℹ️ Info', 'name' => 'The recycle workflow', 'desc' => 'Scan finds unregistered files. Move to Recycle places them in a private folder inside wp-content/uploads, with a random name nobody can guess, alongside a manifest recording their original paths. Restore moves them back exactly. Permanently Delete wipes the recycle bin.' ],
             [ 'rec' => 'ℹ️ Info', 'name' => 'What the scan checks', 'desc' => 'Every file found recursively under the uploads directory is checked against files registered in _wp_attached_file and _wp_attachment_metadata, plus any file URLs referenced in published, draft, pending, scheduled or private post content. Files not in any of these sets are reported as unregistered.' ],
             ],
             '#ff4081'

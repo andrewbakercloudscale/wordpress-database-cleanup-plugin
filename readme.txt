@@ -4,7 +4,7 @@ Tags: cleanup, database, media, revisions, transients
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.5.139
+Stable tag: 2.5.140
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -142,6 +142,10 @@ No. Deleted database rows are gone. Take a database backup before running any cl
 4. Site Health panel showing disk usage, storage runway, and server resource metrics.
 
 == Changelog ==
+
+= 2.5.140 =
+* Security: the three recycle bins now live in private folders with random names and access guards for every web server. On nginx their manifests and files could be read by anyone who knew the old fixed folder names.
+* Fix: the front-end maintenance widget no longer measures the whole wp-content folder on every page view; it reuses the result for an hour.
 
 = 2.5.139 =
 * Fix: deleting a converted image now resolves the path first, so a crafted path cannot reach a file outside the converted images folder.
