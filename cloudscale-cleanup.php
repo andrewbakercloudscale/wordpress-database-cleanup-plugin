@@ -3,7 +3,7 @@
  * Plugin Name: CloudScale Cleanup
  * Plugin URI:  https://cloudscale.consulting
  * Description: Database and media library cleanup with dry-run preview, image optimisation, WebP and PNG to JPEG conversion, and chunked processing safe on any server. Free, open source, no subscriptions.
- * Version:     2.5.140
+ * Version:     2.5.141
  * Author:      CloudScale
  * Author URI:  https://cloudscale.consulting
  * License:     GPL-2.0-or-later
@@ -87,7 +87,7 @@ add_action( 'admin_init', function () {
     remove_action( 'admin_print_styles', 'print_emoji_styles' );
 }, 1 );
 
-define( 'CLOUDSCALE_CLEANUP_VERSION', '2.5.140' );
+define( 'CLOUDSCALE_CLEANUP_VERSION', '2.5.141' );
 define( 'CLOUDSCALE_CLEANUP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'CLOUDSCALE_CLEANUP_URL', plugin_dir_url( __FILE__ ) );
 define( 'CLOUDSCALE_CLEANUP_SLUG', 'cloudscale-cleanup' );
@@ -2290,6 +2290,24 @@ function cscc_private_dir_guard( string $dir ): void {
         @file_put_contents( $ht, $rules ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- guard file inside the plugin's own bin folder
     }
 }
+
+/*
+ * Move any old fixed-name bin to its private name on the first request after an
+ * update, not when someone next opens the plugin: until then it stays readable on nginx.
+ * Once per site; a few is_dir() calls.
+ */
+add_action( 'init', static function (): void {
+    if ( '1' === get_option( 'cscc_bins_private', '' ) ) {
+        return;
+    }
+    $base = rtrim( wp_upload_dir()['basedir'], '/\\' );
+    foreach ( array( '.csc-media-recycle', '.csc-recycle', '.csc-storage-recycle' ) as $legacy ) {
+        if ( is_dir( $base . '/' . $legacy ) ) {
+            cscc_private_dir( $legacy );
+        }
+    }
+    update_option( 'cscc_bins_private', '1', true );
+} );
 
 function cscc_media_recycle_dir(): string {
     return cscc_private_dir( '.csc-media-recycle' ) . '/';

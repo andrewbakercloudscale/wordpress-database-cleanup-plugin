@@ -4,7 +4,7 @@ Tags: cleanup, database, media, revisions, transients
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 2.5.140
+Stable tag: 2.5.141
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -142,6 +142,9 @@ No. Deleted database rows are gone. Take a database backup before running any cl
 4. Site Health panel showing disk usage, storage runway, and server resource metrics.
 
 == Changelog ==
+
+= 2.5.141 =
+* Security: existing recycle bins move to their private folders on the first visit after updating, not only when the plugin's screen is next opened.
 
 = 2.5.140 =
 * Security: the three recycle bins now live in private folders with random names and access guards for every web server. On nginx their manifests and files could be read by anyone who knew the old fixed folder names.
